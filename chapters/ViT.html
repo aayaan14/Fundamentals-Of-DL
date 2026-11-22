@@ -89,8 +89,8 @@
 
                         <p>
                             Here are the concrete numbers we'll be working with throughout, taken from the
-                            <a href="https://huggingface.co/google/paligemma-3b-pt-224/blob/main/config.json" target="_blank"
-                                rel="noopener noreferrer">
+                            <a href="https://huggingface.co/google/paligemma-3b-pt-224/blob/main/config.json"
+                                target="_blank" rel="noopener noreferrer">
                                 <code>google/paligemma-3b-pt-224</code>
                             </a>
                             checkpoint:
@@ -176,14 +176,15 @@
                             is actively discarded, because discarding it is free.</p>
 
                         <p>Concretely, a feature vector from an ImageNet backbone is excellent at telling you
-                            "this is a <code>golden retriever</code>" and has no particular reason to encode the inner details such as:</p>
+                            "this is a <code>golden retriever</code>" and has no particular reason to encode the inner
+                            details such as:</p>
                         <ul>
                             <li>is the dog <em>wet</em>?,</li>
                             <li>is it to the <em> left of</em> a red frisbee?,</li>
                             <li>are there <em>three</em> of them?,</li>
                             <li>was the photo taken <em>at dusk</em>?</li>
                         </ul>
-                        <img >
+                        <img>
 
                         <br>
                         <img src="../assets/vit/golden_retriever.jpg"
@@ -253,7 +254,6 @@
                     <div class="context">
                         <p>So we want to train on (image, caption) pairs. But there's an immediate problem:
                             we have <em>positives</em> — pairs that go together — and no negatives at all.
-                            Nobody annotated "this caption does <em>not</em> describe this image".</p>
 
                         <p>Without negatives the objective is degenerate. If all we ask is
                             \(\mathbf{I}_i \cdot \mathbf{T}_i\) be large, the encoders can cheat perfectly:
@@ -262,7 +262,7 @@
                             <strong>representation collapse</strong>.
                         </p>
 
-                        <p>CLIP's answer is beautifully cheap: <strong>use the rest of the batch as the
+                        <p>CLIP's answer to this is: <strong>use the rest of the batch as the
                                 negatives.</strong> Take \(N\) pairs; caption \(j\) is, with overwhelming
                             probability, not a description of image \(i\). One batch of \(N\) positives
                             silently hands you \(N^2 - N\) negatives.</p>
@@ -278,7 +278,7 @@
                     <div class="problem-statement">
                         <h4>The Similarity Matrix</h4>
 
-                        <p>Run the batch through both towers and \(\ell_2\)-normalise the outputs:</p>
+                        <p>Run the batch through both encoders and \(\ell_2\)-normalise the outputs:</p>
                         \[
                         \mathbf{I} \in \mathbb{R}^{N \times d}, \qquad
                         \mathbf{T} \in \mathbb{R}^{N \times d}, \qquad
@@ -601,13 +601,6 @@ attn_weights = nn.functional.softmax(
                         \]
                         <p>where \(\sigma(x) = 1/(1 + e^{-x})\) is the logistic sigmoid.</p>
 
-                        <p>Unpack one term. When \(z_{ij} = +1\) the loss is
-                            \(-\log\sigma(\cdot)\), which is small when the score is large and positive — it
-                            <em>pulls matching pairs together</em>. When \(z_{ij} = -1\) it is
-                            \(-\log\sigma(-\cdot) = -\log(1 - \sigma(\cdot))\), which is small when the score is
-                            large and negative — it <em>pushes mismatched pairs apart</em>. Same two forces as
-                            before, but each cell now carries its own, complete loss term.
-                        </p>
                     </div>
 
                     <div class="solution">
@@ -642,9 +635,7 @@ labels = <span class="num">2</span> * torch.eye(N, device=logits.device) - <span
 
 loss = -F.logsigmoid(labels * logits).sum() / N</code></pre>
                             <p>Note <code>F.logsigmoid</code> rather than <code>torch.log(torch.sigmoid(x))</code>.
-                                Same reasoning as the previous section: the fused version evaluates
-                                \(-\log(1 + e^{-x})\) with the max-subtraction trick built in, so a strongly
-                                negative score cannot underflow to \(\log 0 = -\infty\).</p>
+                            </p>
                         </div>
 
                         <div class="step">
@@ -686,7 +677,7 @@ loss = -F.logsigmoid(labels * logits).sum() / N</code></pre>
 
                         <div class="note">
                             <strong>Note:</strong> None of this loss code appears in
-                            <code>pytorch-paligemma</code>, because we are running <em>inference</em> on an
+                            <code>Paligemma</code>, because we are running <em>inference</em> on an
                             already-trained encoder. We needed the detour anyway: the contrastive objective is
                             the reason the encoder's output sits in a language-aligned space, which is the reason
                             one <code>nn.Linear</code> is enough to bolt it onto Gemma. Everything from here on
@@ -747,16 +738,15 @@ loss = -F.logsigmoid(labels * logits).sum() / N</code></pre>
 
                         <div class="step">
                             <strong>The convolution trick</strong>
-                            <p>Written out, patchifying sounds like three operations: crop, flatten, matrix
+                            <p>Written out, patchifying sounds like three operations: crop -> flatten -> matrix
                                 multiply. In practice it is <em>one</em>, because a convolution with
                                 <code>kernel_size == stride</code> already does all three.
                             </p>
-                            <p>Think about what <code>nn.Conv2d(3, 1152, kernel_size=14, stride=14)</code> does.
-                                The kernel covers a \(14 \times 14 \times 3\) window — one patch. The stride
-                                equals the kernel size, so consecutive windows never overlap and never leave a
-                                gap — a perfect tiling. And each of the \(1152\) output channels is a dot product
-                                of that window with a learned filter — which is exactly one row of
-                                \(\mathbf{W}_E\).</p>
+                            The kernel covers a \(14 \times 14 \times 3\) window — one patch. The stride
+                            equals the kernel size, so consecutive windows never overlap and never leave a
+                            gap — a perfect tiling. And each of the \(1152\) output channels is a dot product
+                            of that window with a learned filter — which is exactly one row of
+                            \(\mathbf{W}_E\).</p>
                             <p>So "crop, flatten, project" and "strided convolution" are the <em>same
                                     arithmetic</em>, and the convolution version is a single fused cuDNN call:</p>
                             <pre><code>x = torch.randn(<span class="num">1</span>, <span class="num">3</span>, <span class="num">224</span>, <span class="num">224</span>)
@@ -766,18 +756,14 @@ conv = nn.Conv2d(<span class="num">3</span>, <span class="num">1152</span>, kern
 h = conv(x)                   <span class="cm"># (1, 1152, 16, 16)   one vector per patch</span>
 h = h.flatten(<span class="num">2</span>)              <span class="cm"># (1, 1152, 256)      grid collapsed to a sequence</span>
 h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         <span class="cm"># (1, 256, 1152)      [Batch, Tokens, Channels]</span></code></pre>
-                            <p>The <code>flatten(2)</code> collapses the \(16 \times 16\) spatial grid into
-                                \(256\) sequence positions in <strong>row-major order</strong> — left to right,
-                                then top to bottom — and <code>transpose(1, 2)</code> puts the result into the
-                                \([\text{Batch}, \text{Tokens}, \text{Channels}]\) layout every Transformer
-                                expects.</p>
+
                         </div>
 
                         <div class="step">
                             <strong>Positional embeddings: learned, not sinusoidal</strong>
                             <p>That <code>flatten</code> destroyed all spatial information. Patch \(0\) and patch
-                                \(255\) are now just two rows in a matrix, and self-attention is permutation
-                                equivariant — shuffle the rows and you get the same answer, shuffled.</p>
+                                \(255\) are now just two rows in a matrix, and self-attention is <strong>permutation
+                                    equivariant</strong> — shuffle the rows and you get the same answer, shuffled.</p>
                             <p>So, as in the previous chapter, we add a positional signal:</p>
                             \[
                             \mathbf{h}_p^{(0)} = \mathbf{e}_p + \mathbf{P}_p,
@@ -798,36 +784,6 @@ h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         
                                     embeddings are similar in both the row and column directions.</li>
                             </ul>
 
-                            <div class="note">
-                                <strong>Note:</strong> This is the one place the fixed sequence length really
-                                bites. A ViT trained at \(224 \times 224\) cannot simply be handed a
-                                \(448 \times 448\) image — the patch count becomes \(1024\) and the position
-                                table has only \(256\) rows. You can interpolate \(\mathbf{P}\) onto the larger
-                                grid and fine-tune, which is what the <code>-448</code> and <code>-896</code>
-                                PaliGemma checkpoints are. But it is a separate checkpoint, not a runtime
-                                option.
-                            </div>
-                        </div>
-
-                        <div class="step">
-                            <strong>No CLS token, no attention mask</strong>
-                            <p>Two things the original ViT had that SigLIP's vision tower does not.</p>
-                            <p>ViT prepended a learnable <code>[CLS]</code> token and read the classification
-                                head off its final hidden state. SigLIP drops it: there is no classification
-                                head here at all. We want all \(256\) patch vectors, because all \(256\) are
-                                going into the prompt. In the config this is the
-                                <code>vision_use_head: false</code> flag, and it is why
-                                <code>SiglipVisionTransformer.forward</code> returns
-                                <code>last_hidden_state</code> and nothing else.
-                            </p>
-                            <p>And unlike the decoder we are about to build, the vision encoder's attention is
-                                <strong>fully bidirectional</strong> — look at
-                                <code>SiglipAttention.forward</code> and you'll find no <code>mask</code>
-                                argument anywhere. Causality is a property of <em>generating</em> a sequence
-                                left to right. An image is not generated; it is perceived, all at once. The
-                                patch in the top-left corner absolutely should be able to attend to the one in
-                                the bottom-right.
-                            </p>
                         </div>
 
                         <div class="step">
@@ -868,10 +824,6 @@ h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         
                         \mathbf{h}' = \mathbf{h} + \text{MHA}\!\left(\text{LN}(\mathbf{h})\right)
                         \qquad \text{(pre-norm)}
                         \]
-
-                        <p>It looks like a cosmetic reshuffle. It is the difference between a \(27\)-layer
-                            encoder that trains and one that needs a carefully tuned warmup schedule to
-                            converge at all.</p>
 
                         <br>
                         <img src="../assets/vit/vit_prepost_norm.svg"
