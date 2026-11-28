@@ -972,13 +972,11 @@ h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         
                                 depends on how much padding you happened to have.</li>
                         </ol>
 
-                        <p>Point 1 is fatal for us on its own: we run PaliGemma at batch size \(1\), where the
-                            batch variance is identically \(0\) and the whole operation is undefined.</p>
                     </div>
 
                     <div class="problem-statement">
                         <h4>Layer Normalization</h4>
-                        <p>LayerNorm rotates the reduction axis by ninety degrees: normalise each
+                        <p>LayerNorm normalises each
                             <strong>token</strong> across its <strong>features</strong>.
                         </p>
                         \[
@@ -991,8 +989,7 @@ h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         
                         \frac{\mathbf{x}_b - \mu_b}{\sqrt{\sigma_b^2 + \epsilon}} + \boldsymbol{\beta}
                         \]
                         <p>Now the statistics are indexed by \(b\) — every token computes its own mean and
-                            variance over its own \(1152\) numbers, and the batch axis has vanished from the
-                            formula entirely.</p>
+                            variance over its own \(1152\) (emb) numbers.</p>
 
                         <p>Every one of BatchNorm's problems evaporates:</p>
                         <ul>
@@ -1006,10 +1003,7 @@ h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         
 
                         <p>The learnable \(\boldsymbol{\gamma}, \boldsymbol{\beta} \in \mathbb{R}^{d}\) are still
                             per-channel — only the <em>statistics</em> changed axis, not the parameters.</p>
-                        <pre><code>x = torch.randn(<span class="num">32</span>, <span class="num">256</span>, <span class="num">1152</span>)        <span class="cm"># (Batch, Tokens, Channels)</span>
 
-nn.BatchNorm1d(<span class="num">256</span>)(x.transpose(<span class="num">1</span>, <span class="num">2</span>))   <span class="cm"># reduces over dim 0 and 2  -&gt; batch coupled</span>
-nn.LayerNorm(<span class="num">1152</span>)(x)                    <span class="cm"># reduces over dim 2 only   -&gt; batch free</span></code></pre>
                     </div>
 
                     <div class="solution">
@@ -1074,15 +1068,9 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                                 division by a square root is two operations and a rounding step.</p>
                             <p><strong>2. <code>(1.0 + self.weight)</code>, with
                                     <code>weight</code> initialised to <code>zeros</code>.</strong> This is a
-                                re-parameterisation, not a different function. Most implementations initialise
-                                \(\boldsymbol{\gamma}\) to ones; Gemma stores \(\gamma - 1\) and adds the one
-                                back at runtime. The effect is that the <em>stored</em> parameter is zero at
-                                initialisation, so weight decay pulls \(\gamma\) toward \(1\) — the identity —
-                                rather than toward \(0\), which would annihilate the signal. A small thing, but
-                                it is why the checkpoint is full of near-zero norm weights rather than
-                                near-one ones.</p>
-                            <p>And note the <code>.float()</code> / <code>.type_as(x)</code> sandwich: the same
-                                precision argument as the softmax. Squaring \(2048\) bf16 numbers and summing
+                                re-parameterisation, not a different function. </p>
+                            <p>Note the <code>.float()</code> / <code>.type_as(x)</code> sandwich: Squaring \(2048\)
+                                bf16 numbers and summing
                                 them loses real accuracy, so the reduction is done in fp32 and cast back.</p>
                         </div>
 
@@ -1120,19 +1108,18 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                     <div class="context">
                         <h3>SiglipVisionConfig</h3>
 
-                        <p>First, a plain container for the hyperparameters. No logic, but it is worth reading
-                            because every number we have quoted so far appears here:</p>
+                        <p>First, a plain container for the hyperparameters:</p>
                         <pre><code><span class="kw">class</span> <span class="tp">SiglipVisionConfig</span>:
 
     <span class="kw">def</span> <span class="fn">__init__</span>(
         self,
-        hidden_size=<span class="num">768</span>,
+        hidden_size=<span class="num">1152</span>,
         intermediate_size=<span class="num">3072</span>,
         num_hidden_layers=<span class="num">12</span>,
-        num_attention_heads=<span class="num">12</span>,
+        num_attention_heads=<span class="num">16</span>,
         num_channels=<span class="num">3</span>,
         image_size=<span class="num">224</span>,
-        patch_size=<span class="num">16</span>,
+        patch_size=<span class="num">14</span>,
         layer_norm_eps=<span class="num">1e-6</span>,
         attention_dropout=<span class="num">0.0</span>,
         num_image_tokens: <span class="tp">int</span> = <span class="kw">None</span>,
@@ -1158,11 +1145,7 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                                 \(256\).</li>
                             <li><code>head_dim = hidden_size // num_attention_heads</code> — \(1152/16 = 72\).
                             </li>
-                            <li><code>intermediate_size</code> is the MLP's inner width. For SigLIP-So400m it is
-                                \(4304\), which is \(3.7\times\) the hidden size rather than the usual
-                                \(4\times\) — the "So" in So400m stands for "shape-optimised", meaning the
-                                width/depth/MLP ratios were tuned by a scaling-law search rather than picked by
-                                convention.</li>
+                            <li><code>intermediate_size</code> is the MLP's inner width. </li>
                             <li><code>layer_norm_eps=1e-6</code> is the \(\epsilon\) in the LayerNorm
                                 denominator.</li>
                         </ul>
@@ -1171,9 +1154,7 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                             <strong>Note:</strong> <code>num_image_tokens</code> defaults to <code>None</code>
                             here and is filled in by <code>PaliGemmaConfig</code>, which computes
                             <code>(image_size // patch_size) ** 2</code> itself. The processor needs that number
-                            to know how many <code>&lt;image&gt;</code> placeholders to insert, so it has to
-                            agree with the vision tower exactly — deriving it rather than hard-coding it is what
-                            keeps the two in sync across the \(224\)/\(448\)/\(896\) checkpoints.
+                            to know how many <code>&lt;image&gt;</code> placeholders to insert.
                         </div>
                     </div>
 
@@ -1181,8 +1162,6 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                     <div class="context">
                         <h3>SiglipVisionEmbeddings</h3>
 
-                        <p>This is patchify plus positions — the only place in the vision tower where the data
-                            changes shape:</p>
                         <pre><code><span class="kw">class</span> <span class="tp">SiglipVisionEmbeddings</span>(nn.Module):
     <span class="kw">def</span> <span class="fn">__init__</span>(self, config: SiglipVisionConfig):
         super().__init__()
@@ -1210,18 +1189,19 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
 
     <span class="kw">def</span> <span class="fn">forward</span>(self, pixel_values: torch.FloatTensor) -&gt; torch.Tensor:
         _, _, height, width = pixel_values.shape <span class="cm"># [Batch_Size, Channels, Height, Width]</span>
-        <span class="cm"># Convolve the `patch_size` kernel over the image, with no overlapping patches since the stride is equal to the kernel size</span>
-        <span class="cm"># The output of the convolution will have shape [Batch_Size, Embed_Dim, Num_Patches_H, Num_Patches_W]</span>
-        <span class="cm"># where Num_Patches_H = height // patch_size and Num_Patches_W = width // patch_size</span>
+        
         patch_embeds = self.patch_embedding(pixel_values)  
+
         <span class="cm"># [Batch_Size, Embed_Dim, Num_Patches_H, Num_Patches_W] -&gt; [Batch_Size, Embed_Dim, Num_Patches]</span>
-        <span class="cm"># where Num_Patches = Num_Patches_H * Num_Patches_W</span>
         embeddings = patch_embeds.flatten(<span class="num">2</span>)
+
         <span class="cm"># [Batch_Size, Embed_Dim, Num_Patches] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         embeddings = embeddings.transpose(<span class="num">1</span>, <span class="num">2</span>)
-        <span class="cm"># Add position embeddings to each patch. Each positional encoding is a vector of size [Embed_Dim]</span>
+
+        <span class="cm"># Add position embeddings to each patch.</span>
         embeddings = embeddings + self.position_embedding(self.position_ids)
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim]</span>
+
         <span class="kw">return</span> embeddings</code></pre>
 
                         <p>Four lines of <code>forward</code>, one per step of the derivation:</p>
@@ -1229,9 +1209,7 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                         <div class="step">
                             <strong>1. <code>patch_embedding(pixel_values)</code></strong>
                             <p>\((1, 3, 224, 224) \rightarrow (1, 1152, 16, 16)\). The strided convolution, as
-                                derived above. <code>padding="valid"</code> is the explicit way of writing "no
-                                padding" — with \(224\) divisible by \(14\) the tiling is exact, and if it were
-                                not, we would rather fail than silently pad a partial patch.</p>
+                                derived above. </p>
                         </div>
 
                         <div class="step">
@@ -1270,7 +1248,7 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                                     just bloat the checkpoint and create a shape to mismatch on.
                                 </li>
                                 <li><code>.expand((1, -1))</code> adds a batch dimension as a
-                                    <em>view</em> — stride \(0\), no copy.
+                                    <em>view</em> — stride \(0\), no copy => [1, 256].
                                 </li>
                             </ul>
                         </div>
@@ -1291,18 +1269,13 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
         self.embed_dim = config.hidden_size
         self.num_heads = config.num_attention_heads
         self.head_dim = self.embed_dim // self.num_heads
-        self.scale = self.head_dim**-<span class="num">0.5</span> <span class="cm"># Equivalent to 1 / sqrt(self.head_dim)</span>
+        self.scale = self.head_dim**-<span class="num">0.5</span> <span class="cm"></span>
         self.dropout = config.attention_dropout
 
         self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
         self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
         self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
         self.out_proj = nn.Linear(self.embed_dim, self.embed_dim)</code></pre>
-
-                        <p>Note <code>self.scale = self.head_dim ** -0.5</code>. That is
-                            \(1/\sqrt{d_k} = 1/\sqrt{72}\), precomputed once at construction so the forward pass
-                            can <em>multiply</em> instead of divide — multiplication is cheaper, and doing it
-                            once beats doing it every call.</p>
 
                         <p>And all four projections are square, \(1152 \rightarrow 1152\), because the heads are
                             a <em>reshape</em> of a single projection rather than \(16\) separate ones. We
@@ -1312,53 +1285,57 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                         <pre><code><span class="kw">def</span> <span class="fn">forward</span>(
         self,
         hidden_states: torch.Tensor,
-    ) -&gt; <span class="tp">Tuple</span>[torch.Tensor, <span class="tp">Optional</span>[torch.Tensor]]:
+    ):
 
         <span class="cm"># hidden_states: [Batch_Size, Num_Patches, Embed_Dim]</span>
         batch_size, seq_len, _ = hidden_states.size()
+
         <span class="cm"># query_states: [Batch_Size, Num_Patches, Embed_Dim]</span>
         query_states = self.q_proj(hidden_states)
+
         <span class="cm"># key_states: [Batch_Size, Num_Patches, Embed_Dim]</span>
         key_states = self.k_proj(hidden_states)
+
         <span class="cm"># value_states: [Batch_Size, Num_Patches, Embed_Dim]</span>
         value_states = self.v_proj(hidden_states)
+
         <span class="cm"># query_states: [Batch_Size, Num_Heads, Num_Patches, Head_Dim]</span>
-        query_states = query_states.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(<span class="num">1</span>, <span class="num">2</span>)
+        query_states = query_states.view(
+                            batch_size, 
+                            seq_len, 
+                            self.num_heads, 
+                            self.head_dim
+                        ).transpose(<span class="num">1</span>, <span class="num">2</span>)
 
         key_states = key_states.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(<span class="num">1</span>, <span class="num">2</span>)
 
         value_states = value_states.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(<span class="num">1</span>, <span class="num">2</span>)
-        <span class="cm"># Calculate the attention using the formula Q * K^T / sqrt(d_k). attn_weights: [Batch_Size, Num_Heads, Num_Patches, Num_Patches]</span>
+
+        <span class="cm"># Calculate the attention using the formula Q * K^T / sqrt(d_k).</span> 
+        <span class="cm"># attn_weights: [Batch_Size, Num_Heads, Num_Patches, Num_Patches]</span>
         attn_weights = (torch.matmul(query_states, key_states.transpose(<span class="num">2</span>, <span class="num">3</span>)) * self.scale)
 
-        <span class="kw">if</span> attn_weights.size() != (batch_size, self.num_heads, seq_len, seq_len):
-            <span class="kw">raise</span> ValueError(
-                <span class="st">f"Attention weights should be of size {(batch_size, self.num_heads, seq_len, seq_len)}, but is"</span>
-                <span class="st">f" {attn_weights.size()}"</span>
-            )
-
-        <span class="cm"># Apply the softmax row-wise. attn_weights: [Batch_Size, Num_Heads, Num_Patches, Num_Patches]</span>
+        <span class="cm"># Apply the softmax row-wise.</span>
         attn_weights = nn.functional.softmax(attn_weights, dim=-<span class="num">1</span>, dtype=torch.float32).to(query_states.dtype)
+        
         <span class="cm"># Apply dropout only during training</span>
         attn_weights = nn.functional.dropout(attn_weights, p=self.dropout, training=self.training)
-        <span class="cm"># Multiply the attention weights by the value states. attn_output: [Batch_Size, Num_Heads, Num_Patches, Head_Dim]</span>
+        
+        <span class="cm"># Multiply the attention weights by the value states.</span>
+        <span class="cm"># attn_output: [Batch_Size, Num_Heads, Num_Patches, Head_Dim]</span>
         attn_output = torch.matmul(attn_weights, value_states)
 
-        <span class="kw">if</span> attn_output.size() != (batch_size, self.num_heads, seq_len, self.head_dim):
-            <span class="kw">raise</span> ValueError(
-                <span class="st">f"`attn_output` should be of size {(batch_size, self.num_heads, seq_len, self.head_dim)}, but is"</span>
-                <span class="st">f" {attn_output.size()}"</span>
-            )
         <span class="cm"># [Batch_Size, Num_Heads, Num_Patches, Head_Dim] -&gt; [Batch_Size, Num_Patches, Num_Heads, Head_Dim]</span>
         attn_output = attn_output.transpose(<span class="num">1</span>, <span class="num">2</span>).contiguous()
+
         <span class="cm"># [Batch_Size, Num_Patches, Num_Heads, Head_Dim] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
-        attn_output = attn_output.reshape(batch_size, seq_len, self.embed_dim)
+        attn_output = attn_output.view(batch_size, seq_len, -1)
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim]</span>
         attn_output = self.out_proj(attn_output)
 
         <span class="kw">return</span> attn_output, attn_weights</code></pre>
 
-                        <p>The shape choreography is the part worth slowing down for.</p>
                     </div>
 
                     <div class="solution">
@@ -1381,9 +1358,7 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                                 \((256 \times 72)\) attentions in one call.</p>
                             <p><strong>This is why the heads are "independent" despite sharing one weight
                                     matrix:</strong> head \(h\) only ever sees columns
-                                \([72h, 72h+72)\) of \(W_Q\), and the matmul never mixes across the head axis.
-                                Sixteen separate <code>nn.Linear(1152, 72)</code> layers would compute exactly
-                                the same thing, \(16\times\) more slowly.</p>
+                                \([72h, 72h+72)\) of \(W_Q\), and the matmul never mixes across the head axis.</p>
                         </div>
 
                         <div class="step">
@@ -1394,11 +1369,9 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                             (1, 16, 256, 72) \times (1, 16, 72, 256) \rightarrow (1, 16, 256, 256)
                             \]
                             <p>That is \(\frac{QK^{\mathsf{T}}}{\sqrt{d_k}}\) — the familiar formula, computed
-                                for all \(16\) heads at once. The <code>transpose(2, 3)</code> acts on the last
-                                two axes only, leaving batch and head alone.</p>
+                                for all \(16\) heads at once.</p>
                             <p>The result is a \(256 \times 256\) matrix per head: how much each patch attends
-                                to each other patch. <strong>Every entry is filled in</strong> — this is the
-                                bidirectional attention we argued for. There is no mask in this function at all.
+                                to each other patch.
                             </p>
                         </div>
 
@@ -1422,33 +1395,17 @@ x * torch.rsqrt(x.pow(<span class="num">2</span>).mean(-<span class="num">1</spa
                         <div class="step">
                             <strong>Re-assembling the heads</strong>
                             <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;">attn_output = attn_output.transpose(1, 2).contiguous()
-attn_output = attn_output.reshape(batch_size, seq_len, self.embed_dim)</pre>
+attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                             \[
                             (1, 16, 256, 72)
                             \;\xrightarrow{\text{transpose}}\;
                             (1, 256, 16, 72)
-                            \;\xrightarrow{\text{reshape}}\;
+                            \;\xrightarrow{\text{view}}\;
                             (1, 256, 1152)
                             \]
-                            <p>The exact inverse of the split. <code>.contiguous()</code> is mandatory here:
-                                <code>transpose</code> returns a <em>view</em> with permuted strides, and
-                                <code>reshape</code> on a non-contiguous tensor that cannot be expressed as a
-                                restride will either copy silently or raise. Calling
-                                <code>contiguous()</code> makes the copy explicit.
-                            </p>
                             <p>Then <code>out_proj</code> — which, exactly as in the Transformer chapter, is what
                                 lets the \(16\) heads' outputs actually talk to one another. Concatenation alone
                                 leaves them in \(16\) disjoint subspaces.</p>
-                        </div>
-
-                        <div class="note">
-                            <strong>On the two <code>raise ValueError</code> blocks</strong>
-                            <p>They look like clutter and they are the opposite. Attention is almost all
-                                reshaping, and a reshape bug does not crash — it produces a tensor of the right
-                                <em>size</em> with the numbers in the wrong places, and the model trains to
-                                mediocrity while you look for the problem elsewhere. Asserting the shape at the
-                                two points where it is easiest to get wrong is cheap insurance.
-                            </p>
                         </div>
                     </div>
 
