@@ -826,7 +826,7 @@ h = h.transpose(<span class="num">1</span>, <span class="num">2</span>)         
                         \]
 
                         <br>
-                        <img src="../assets/vit/vit_prepost_norm.svg"
+                        <img src="../assets/vit/vit_prepost_norm.png"
                             alt="Post-norm versus pre-norm residual blocks, showing the identity path"
                             class="context-image zoom-image"
                             style="max-width: 100%; height: auto; display: block; margin: 0 auto;" loading="lazy">
@@ -1413,7 +1413,6 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                     <div class="context">
                         <h3>SiglipMLP</h3>
 
-                        <p>Up, non-linearity, down — the position-wise feed-forward network:</p>
                         <pre><code><span class="kw">class</span> <span class="tp">SiglipMLP</span>(nn.Module):
     <span class="kw">def</span> <span class="fn">__init__</span>(self, config):
         super().__init__()
@@ -1424,8 +1423,10 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
     <span class="kw">def</span> <span class="fn">forward</span>(self, hidden_states: torch.Tensor) -&gt; torch.Tensor:
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim] -&gt; [Batch_Size, Num_Patches, Intermediate_Size]</span>
         hidden_states = self.fc1(hidden_states)
+
         <span class="cm"># hidden_states: [Batch_Size, Num_Patches, Intermediate_Size]</span>
         hidden_states = nn.functional.gelu(hidden_states, approximate=<span class="st">"tanh"</span>)
+
         <span class="cm"># [Batch_Size, Num_Patches, Intermediate_Size] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states = self.fc2(hidden_states)
 
@@ -1434,16 +1435,14 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                         \[
                         (1, 256, 1152)
                         \;\xrightarrow{\;\text{fc1}\;}\;
-                        (1, 256, 4304)
+                        (1, 256, 3072)
                         \;\xrightarrow{\;\text{GELU}\;}\;
-                        (1, 256, 4304)
+                        (1, 256, 3072)
                         \;\xrightarrow{\;\text{fc2}\;}\;
                         (1, 256, 1152)
                         \]
 
-                        <p>Same role as in the Transformer chapter: attention <em>moves information between</em>
-                            tokens but is fundamentally a weighted average, so a stack of pure attention layers
-                            would be close to linear. The MLP is where each token gets transformed
+                        <p>Same role as in the Transformer chapter: The MLP is where each token gets transformed
                             non-linearly, independently of all the others — and it is where most of the
                             parameters live.</p>
 
@@ -1451,8 +1450,10 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                             <strong>GELU</strong>:
                         </p>
                         \[
+                        \boxed{
                         \text{GELU}(x) = x \cdot \Phi(x)
                         = x \cdot \tfrac{1}{2}\!\left(1 + \text{erf}\!\left(x/\sqrt{2}\right)\right)
+                        }
                         \]
                         <p>where \(\Phi\) is the standard normal CDF. Read it as a <em>soft</em> gate: ReLU
                             multiplies \(x\) by a hard \(\mathbf{1}[x > 0]\), while GELU multiplies it by the
@@ -1465,15 +1466,6 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                         \text{GELU}(x) \approx 0.5x\left(1 + \tanh\!\left(
                         \sqrt{2/\pi}\left(x + 0.044715x^3\right)\right)\right)
                         \]
-
-                        <div class="note">
-                            <strong>Note:</strong> This is not a free choice — it must match whatever the
-                            checkpoint was trained with. The exact <code>erf</code> form and the
-                            <code>tanh</code> approximation differ by about \(10^{-3}\), which sounds negligible
-                            until you compound it over \(27\) layers. If you ever port a checkpoint and find
-                            your outputs are <em>nearly</em> right, the activation variant is one of the first
-                            things to check.
-                        </div>
                     </div>
 
                     <!-- encoder layer -->
@@ -1490,43 +1482,36 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
         self.mlp = SiglipMLP(config)
         self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
 
-    <span class="cm"># Ignore copy</span>
     <span class="kw">def</span> <span class="fn">forward</span>(
         self,
         hidden_states: torch.Tensor
     ) -&gt; torch.Tensor:
         <span class="cm"># residual: [Batch_Size, Num_Patches, Embed_Dim]</span>
         residual = hidden_states
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states = self.layer_norm1(hidden_states)
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states, _ = self.self_attn(hidden_states=hidden_states)
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states = residual + hidden_states
+
         <span class="cm"># residual: [Batch_Size, Num_Patches, Embed_Dim] </span>
         residual = hidden_states
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states = self.layer_norm2(hidden_states)
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states = self.mlp(hidden_states)
+
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim]</span>
         hidden_states = residual + hidden_states
 
         <span class="kw">return</span> hidden_states</code></pre>
 
-                        <p>Read the pattern — it appears twice, identically:</p>
-                        <ol>
-                            <li><code>residual = hidden_states</code> — save the input <em>before</em>
-                                normalising.</li>
-                            <li>normalise, then apply the sublayer.</li>
-                            <li><code>hidden_states = residual + hidden_states</code> — add the
-                                <em>unnormalised</em> input back.
-                            </li>
-                        </ol>
-
-                        <p>Step 3 is the whole pre-norm argument in one line. The thing added back is the raw
-                            <code>residual</code>, not <code>layer_norm1(residual)</code>, which is what keeps
-                            the identity path exact:
                         </p>
                         \[
                         \mathbf{h}' = \mathbf{h} + \text{Attn}(\text{LN}_1(\mathbf{h})),
@@ -1534,15 +1519,11 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                         \mathbf{h}'' = \mathbf{h}' + \text{MLP}(\text{LN}_2(\mathbf{h}'))
                         \]
 
-                        <p>Also note the second <code>residual = hidden_states</code> on the line after the first
-                            addition. It is easy to read past, but it is essential: the MLP's residual is the
-                            output of the attention block, not the layer's original input. Getting that wrong
-                            gives you two parallel branches instead of two sequential ones.</p>
-
                         <p>The shape is \((1, 256, 1152)\) at every single line. A Transformer layer is a
                             <strong>shape-preserving refinement</strong>, which is exactly why you can stack
-                            \(27\) of them in a <code>for</code> loop.
+                            \(12\) of them in a <code>for</code> loop.
                         </p>
+
                     </div>
 
                     <!-- encoder + model -->
@@ -1614,22 +1595,6 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
     <span class="kw">def</span> <span class="fn">forward</span>(self, pixel_values) -&gt; <span class="tp">Tuple</span>:
         <span class="cm"># [Batch_Size, Channels, Height, Width] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         <span class="kw">return</span> self.vision_model(pixel_values=pixel_values)</code></pre>
-
-                        <p>This looks pointless, and it is load-bearing for exactly one reason:
-                            <strong>parameter names</strong>. The nesting creates keys like
-                            <code>vision_tower.vision_model.encoder.layers.0.self_attn.q_proj.weight</code>,
-                            which is precisely what the Hugging Face checkpoint uses. Flatten the hierarchy and
-                            every key mismatches. In a from-scratch reimplementation, matching the name tree is
-                            half the work.
-                        </p>
-
-                        <div class="tip">
-                            <strong>💡 Key Insight:</strong> The vision tower is \(250\) lines and contains no
-                            vision-specific machinery beyond its first four lines. One strided convolution turns
-                            pixels into tokens; everything after that is the encoder we already built. That is
-                            the actual claim of the ViT paper — not that Transformers are good at images, but
-                            that images were never the kind of problem that needed its own architecture.
-                        </div>
                     </div>
                 </div>
 
