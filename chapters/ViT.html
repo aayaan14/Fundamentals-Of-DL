@@ -1650,24 +1650,16 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                         <p><strong>1. It adds parameters that have no pre-training.</strong> Every decoder layer
                             would need fresh \(W_K, W_V\) matrices for the image, plus a new output projection.
                             For \(18\) layers at \(d = 2048\) that is tens of millions of randomly-initialised
-                            weights injected into a carefully pre-trained network. Random weights in the middle
-                            of a trained residual stream are a disruption you then have to train your way out
-                            of.</p>
+                            weights injected into a carefully pre-trained network.</p>
 
                         <p><strong>2. It splits the model's attention into two mechanisms.</strong> With
                             cross-attention, "attend to the image" and "attend to the text" are different code
-                            paths with different parameters. The model cannot learn a single attention pattern
-                            that mixes a word and a patch, because no single attention operation sees both.</p>
+                            paths with different parameters.</p>
 
                         <p><strong>3. The KV cache gets complicated.</strong> We are about to spend a whole
                             section on the KV cache. Cross-attention needs its own, separate cache with
                             different invalidation rules, because the image keys are constant while the text
                             keys grow.</p>
-
-                        <p>Projecting into the prompt sidesteps all three. The image tokens are
-                            <em>indistinguishable</em> from text tokens, so there is exactly one attention
-                            mechanism, exactly one set of weights, and exactly one cache.
-                        </p>
                     </div>
 
                     <div class="solution">
@@ -1686,12 +1678,7 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
         hidden_states = self.linear(image_features)
         <span class="kw">return</span> hidden_states</code></pre>
                             <p>That is \(1152 \times 2048 + 2048 \approx 2.36\) million parameters — about
-                                \(0.08\%\) of the model. No activation, no second layer, no normalisation.</p>
-                            <p>And this is only defensible because of the contrastive argument from the start of
-                                the chapter. SigLIP's output space is <em>already</em> semantically aligned with
-                                language; we need a change of basis, not a translation. If we had bolted on an
-                                ImageNet classifier instead, one linear layer would not have been close to
-                                enough.</p>
+                                \(0.08\%\) of the model. </p>
                         </div>
 
                         <div class="step">
@@ -1722,8 +1709,7 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                                     <strong>bidirectional</strong>. Every token sees every other.
                                 </li>
                                 <li><strong>Suffix</strong> — the tokens the model generates. Strictly
-                                    <strong>causal</strong>, because generation has to respect the arrow of
-                                    time.
+                                    <strong>causal</strong>, because text generation is a causal procedure.
                                 </li>
                             </ul>
                             <p>We'll look at the actual mask matrix in a moment, once we have seen how the
@@ -1749,37 +1735,25 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
         **kwargs,
     ):
         super().__init__()
+        self.vision_config = vision_config
+        self.text_config = text_config
         self.ignore_index = ignore_index
         self.image_token_index = image_token_index
         self.vocab_size = vocab_size
         self.projection_dim = projection_dim
         self.hidden_size = hidden_size
-        self.vision_config = vision_config
         self.is_encoder_decoder = <span class="kw">False</span>
         self.pad_token_id = pad_token_id
 
         self.vision_config = SiglipVisionConfig(**vision_config)
-        self.text_config = text_config
-
         self.text_config = GemmaConfig(**text_config, pad_token_id=pad_token_id)
+        
         self.vocab_size = self.text_config.vocab_size
 
         self.text_config.num_image_tokens = (self.vision_config.image_size // self.vision_config.patch_size) ** <span class="num">2</span>
         self.vision_config.projection_dim = projection_dim</code></pre>
-                            <p>Two lines are doing real work. The first derives the image token count rather
-                                than trusting it:</p>
-                            <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;">self.text_config.num_image_tokens = (
-    self.vision_config.image_size // self.vision_config.patch_size) ** 2</pre>
-                            <p>The processor needs this number to insert the right number of placeholders, and
-                                the vision tower produces that many patches. Computing it from
-                                <code>image_size</code> and <code>patch_size</code> makes it impossible for the
-                                two to disagree — which is what lets the same code serve the \(224\), \(448\)
-                                and \(896\) checkpoints.
-                            </p>
-                            <p>The second tells the vision side what the language side's width is:</p>
-                            <pre
-                                style="background: #f4f4f4; padding: 10px; border-radius: 3px;">self.vision_config.projection_dim = projection_dim</pre>
-                            <p>which is the \(2048\) that the projector projects <em>to</em>.</p>
+
+
                             <p>And the model itself is three submodules:</p>
                             <pre><code><span class="kw">def</span> <span class="fn">__init__</span>(self, config: PaliGemmaConfig):
         super().__init__()
@@ -1799,21 +1773,6 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                             </p>
                         </div>
 
-                        <div class="note">
-                            <strong>Where the capability actually comes from</strong>
-                            <p>Given how little architecture there is, it is worth being clear about what
-                                <em>is</em> doing the work: the pre-training mixture. PaliGemma's recipe mixes
-                                captioning, VQA, OCR, object detection and segmentation — and detection and
-                                segmentation are expressed <em>as text</em>, using the \(1024\)
-                                <code>&lt;loc####&gt;</code> and \(128\) <code>&lt;seg###&gt;</code> tokens we
-                                are about to meet in the tokenizer.
-                            </p>
-                            <p>A bounding box becomes a sentence like
-                                <code>&lt;loc0231&gt;&lt;loc0045&gt;&lt;loc0512&gt;&lt;loc0388&gt; cat</code>.
-                                That is why the architecture can stay this plain: every task has been reduced to
-                                next-token prediction, so no task needs its own head.
-                            </p>
-                        </div>
                     </div>
                 </div>
 
@@ -1823,10 +1782,7 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
 
                     <div class="context">
                         <p>Before any tensor reaches the model, <code>processing_paligemma.py</code> has to turn
-                            a <code>PIL.Image</code> and a Python string into something batched and numeric. It
-                            is the least glamorous file in the repository and the one most likely to silently
-                            ruin your outputs, because every step is a convention that has to match what the
-                            checkpoint was trained with.</p>
+                            a <code>PIL.Image</code> and a Python string into something batched and numeric.</p>
 
                         <br>
                         <img src="../assets/vit/vit_prompt_layout.svg"
@@ -1848,26 +1804,35 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
     image_mean: <span class="tp">Optional</span>[<span class="tp">Union</span>[<span class="tp">float</span>, <span class="tp">List</span>[<span class="tp">float</span>]]] = <span class="kw">None</span>,
     image_std: <span class="tp">Optional</span>[<span class="tp">Union</span>[<span class="tp">float</span>, <span class="tp">List</span>[<span class="tp">float</span>]]] = <span class="kw">None</span>,
 ) -&gt; <span class="tp">List</span>[np.ndarray]:
+
     height, width = size[<span class="num">0</span>], size[<span class="num">1</span>]
+    
     images = [
         resize(image=image, size=(height, width), resample=resample) <span class="kw">for</span> image <span class="kw">in</span> images
     ]
+
     <span class="cm"># Convert each image to a numpy array</span>
     images = [np.array(image) <span class="kw">for</span> image <span class="kw">in</span> images]
+    
     <span class="cm"># Rescale the pixel values to be in the range [0, 1]</span>
     images = [rescale(image, scale=rescale_factor) <span class="kw">for</span> image <span class="kw">in</span> images]
+    
     <span class="cm"># Normalize the images to have mean 0 and standard deviation 1</span>
     images = [normalize(image, mean=image_mean, std=image_std) <span class="kw">for</span> image <span class="kw">in</span> images]
+    
     <span class="cm"># Move the channel dimension to the first dimension. The model expects images in the format [Channel, Height, Width]</span>
     images = [image.transpose(<span class="num">2</span>, <span class="num">0</span>, <span class="num">1</span>) <span class="kw">for</span> image <span class="kw">in</span> images]
+    
     <span class="kw">return</span> images</code></pre>
 
                         <p>And the two helpers that do the arithmetic:</p>
                         <pre><code><span class="kw">def</span> <span class="fn">rescale</span>(
     image: np.ndarray, scale: <span class="tp">float</span>, dtype: np.dtype = np.float32
 ) -&gt; np.ndarray:
+    
     rescaled_image = image * scale
     rescaled_image = rescaled_image.astype(dtype)
+    
     <span class="kw">return</span> rescaled_image
 
 <span class="kw">def</span> <span class="fn">normalize</span>(
@@ -1875,9 +1840,12 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
     mean: <span class="tp">Union</span>[<span class="tp">float</span>, <span class="tp">Iterable</span>[<span class="tp">float</span>]],
     std: <span class="tp">Union</span>[<span class="tp">float</span>, <span class="tp">Iterable</span>[<span class="tp">float</span>]],
 ) -&gt; np.ndarray:
+    
     mean = np.array(mean, dtype=image.dtype)
     std = np.array(std, dtype=image.dtype)
+    
     image = (image - mean) / std
+    
     <span class="kw">return</span> image</code></pre>
 
                         <p>Walking the pipeline with shapes:</p>
@@ -1897,39 +1865,6 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                         (1, 3, 224, 224)
                         \]
 
-                        <p>Three of these deserve comment.</p>
-
-                        <div class="step">
-                            <strong><code>resample=Image.Resampling.BICUBIC</code></strong>
-                            <p>Not nearest, not bilinear, not Lanczos. Downsampling filters differ in how much
-                                high-frequency detail they preserve and how much ringing they introduce, and the
-                                encoder was trained on whatever the original pipeline produced. Swapping the
-                                filter is a small, systematic distribution shift applied to every image you ever
-                                run — measurable, and entirely avoidable.</p>
-                        </div>
-
-                        <div class="step">
-                            <strong><code>mean = std = 0.5</code>, not the ImageNet statistics</strong>
-                            <p>Almost every vision pipeline you have read normalises with ImageNet's per-channel
-                                values, <code>mean=[0.485, 0.456, 0.406]</code>,
-                                <code>std=[0.229, 0.224, 0.225]</code>. SigLIP does not. With
-                                \(\mu = \sigma = 0.5\) the transform is
-                            </p>
-                            \[
-                            x' = \frac{x - 0.5}{0.5} = 2x - 1
-                            \]
-                            <p>which simply maps \([0, 1]\) onto \([-1, 1]\), identically for all three channels.
-                                No dataset statistics are involved at all. Use the ImageNet numbers here and
-                                every pixel is wrong by a channel-dependent offset.</p>
-                        </div>
-
-                        <div class="step">
-                            <strong><code>transpose(2, 0, 1)</code></strong>
-                            <p>\((H, W, C) \rightarrow (C, H, W)\). PIL and NumPy think of an image as a grid of
-                                pixels, each with three channels. PyTorch convolutions think of it as three
-                                planes. This is pure layout bookkeeping, and getting it wrong gives you a tensor
-                                of exactly the right size whose "channels" are actually rows.</p>
-                        </div>
                     </div>
 
                     <div class="problem-statement">
@@ -1937,20 +1872,14 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
 
                         <p>Now the string, which is where it gets genuinely odd:</p>
                         <pre><code><span class="kw">def</span> <span class="fn">add_image_tokens_to_prompt</span>(prefix_prompt, bos_token, image_seq_len, image_token):
-    <span class="cm"># Quoting from the blog (https://huggingface.co/blog/paligemma#detailed-inference-process):</span>
-    <span class="cm">#   The input text is tokenized normally.</span>
-    <span class="cm">#   A &lt;bos&gt; token is added at the beginning, and an additional newline token (\n) is appended.</span>
-    <span class="cm">#   This newline token is an essential part of the input prompt the model was trained with, so adding it explicitly ensures it's always there.</span>
-    <span class="cm">#   The tokenized text is also prefixed with a fixed number of &lt;image&gt; tokens.</span>
-    <span class="cm"># NOTE: from the paper it looks like the `\n` should be tokenized separately, but in the HF implementation this is not done.</span>
-    <span class="cm">#       ref to HF implementation: https://github.com/huggingface/transformers/blob/7f79a97399bb52aad8460e1da2f36577d5dccfed/src/transformers/models/paligemma/processing_paligemma.py#L55-L73</span>
+   
     <span class="kw">return</span> <span class="st">f"{image_token * image_seq_len}{bos_token}{prefix_prompt}\n"</span></code></pre>
 
                         <p>That one <code>f</code>-string builds:</p>
                         <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;">&lt;image&gt;&lt;image&gt; ... &lt;image&gt;  &lt;bos&gt;  this building is  \n
-└────────── 256 copies ─────────┘   ↑      ↑                  ↑
-                                    │      └─ the prompt      └─ the prefix/suffix separator
-                                    └─ "beginning of sequence", *after* the image</pre>
+└────── 256 copies ──────┘    ↑      ↑                ↑
+                              │      └─ the prompt    └─ the prefix/suffix separator
+                              └─ "beginning of sequence", *after* the image</pre>
 
                         <p>Three things are happening, and two of them look like bugs.</p>
 
@@ -1958,7 +1887,7 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                             <strong>1. Placeholders, not embeddings</strong>
                             <p>We insert \(256\) copies of a <em>string</em>. The tokenizer maps them to \(256\)
                                 copies of one token id, which <code>nn.Embedding</code> then maps to \(256\)
-                                copies of one meaningless vector.</p>
+                                copies of meaningless vectors.</p>
                             <p>They are <strong>reserved seats</strong>. Their only job is to make the sequence
                                 the right length and to be findable later, so that the merge step can overwrite
                                 them with the real projected patch vectors. Nothing downstream ever reads the
@@ -1972,31 +1901,12 @@ attn_output = attn_output.view(batch_size, seq_len, self.embed_dim)</pre>
                                 not part of the text, it is context that exists <em>before</em> the text starts.
                                 <code>&lt;bos&gt;</code> marks where the <em>language</em> begins.
                             </p>
-                            <p>Note the two lines in <code>__init__</code> that make this work:</p>
-                            <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;">tokenizer.add_bos_token = False
-tokenizer.add_eos_token = False</pre>
-                            <p>We disable the tokenizer's automatic special tokens precisely so that we can
-                                place <code>&lt;bos&gt;</code> ourselves, in the middle.</p>
                         </div>
 
                         <div class="step">
                             <strong>3. The trailing <code>\n</code> is load-bearing</strong>
-                            <p>Every prompt gets a newline appended. It looks like cosmetic formatting. It is
-                                not: during pre-training, <code>\n</code> was the <strong>separator between the
-                                    prefix and the suffix</strong> — between the question and the answer.</p>
-                            <p>So the newline is the model's signal that the prompt is finished and generation
-                                starts now. Omit it and you are feeding the model a sequence shaped unlike
-                                anything it ever saw, and quality degrades in the confusing, non-obvious way
-                                that distribution shift always does.</p>
-                            <p>The comment in the source flags a real discrepancy here, and it is worth
-                                reading:</p>
-                            <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;"># NOTE: from the paper it looks like the `\n` should be tokenized separately,
-#       but in the HF implementation this is not done.</pre>
-                            <p>Because the newline is concatenated into the string before tokenisation,
-                                SentencePiece may merge it with the preceding characters into a single token
-                                rather than emitting a standalone <code>\n</code>. We match the Hugging Face
-                                behaviour, because matching the reference implementation is what makes the
-                                weights produce the reference outputs.</p>
+                            <p>The newline is the model's signal that the prompt is finished and generation
+                                starts now.</p>
                         </div>
                     </div>
 
@@ -2055,7 +1965,6 @@ tokenizer.add_eos_token = False</pre>
         padding: <span class="tp">str</span> = <span class="st">"longest"</span>,
         truncation: <span class="tp">bool</span> = <span class="kw">True</span>,
     ) -&gt; <span class="tp">dict</span>:
-        <span class="kw">assert</span> len(images) == <span class="num">1</span> <span class="kw">and</span> len(text) == <span class="num">1</span>, <span class="st">f"Received {len(images)} images for {len(text)} prompts."</span>
 
         pixel_values = process_images(
             images,
@@ -2065,8 +1974,10 @@ tokenizer.add_eos_token = False</pre>
             image_mean=IMAGENET_STANDARD_MEAN,
             image_std=IMAGENET_STANDARD_STD,
         )
+
         <span class="cm"># Convert the list of numpy arrays to a single numpy array with shape [Batch_Size, Channel, Height, Width]</span>
         pixel_values = np.stack(pixel_values, axis=<span class="num">0</span>)
+
         <span class="cm"># Convert the numpy array to a PyTorch tensor</span>
         pixel_values = torch.tensor(pixel_values)
 
@@ -2093,13 +2004,6 @@ tokenizer.add_eos_token = False</pre>
 
         <span class="kw">return</span> return_data</code></pre>
 
-                        <div class="note">
-                            <strong>Note:</strong> <code>assert len(images) == 1 and len(text) == 1</code>. This
-                            implementation handles one image and one prompt, full stop. That restriction is what
-                            lets the attention mask be trivial — no padding means no mask — and we'll see the
-                            matching <code>assert</code> on the model side shortly. It is an honest constraint,
-                            stated loudly, rather than a half-working batched path.
-                        </div>
                     </div>
                 </div>
 
@@ -2127,15 +2031,19 @@ tokenizer.add_eos_token = False</pre>
         _, _, embed_dim = image_features.shape
         batch_size, sequence_length = input_ids.shape
         dtype, device = inputs_embeds.dtype, inputs_embeds.device
+
         <span class="cm"># Shape: [Batch_Size, Seq_Len, Hidden_Size]</span>
         scaled_image_features = image_features / (self.config.hidden_size**<span class="num">0.5</span>)
 
         <span class="cm"># Combine the embeddings of the image tokens, the text tokens and mask out all the padding tokens.</span>
         final_embedding = torch.zeros(batch_size, sequence_length, embed_dim, dtype=inputs_embeds.dtype, device=inputs_embeds.device)
+        
         <span class="cm"># Shape: [Batch_Size, Seq_Len]. True for text tokens</span>
         text_mask = (input_ids != self.config.image_token_index) &amp; (input_ids != self.pad_token_id)
+        
         <span class="cm"># Shape: [Batch_Size, Seq_Len]. True for image tokens</span>
         image_mask = input_ids == self.config.image_token_index
+        
         <span class="cm"># Shape: [Batch_Size, Seq_Len]. True for padding tokens</span>
         pad_mask = input_ids == self.pad_token_id
 
@@ -2146,8 +2054,10 @@ tokenizer.add_eos_token = False</pre>
 
         <span class="cm"># Add the text embeddings</span>
         final_embedding = torch.where(text_mask_expanded, inputs_embeds, final_embedding)
+        
         <span class="cm"># Insert image embeddings. We can't use torch.where because the sequence length of scaled_image_features is not equal to the sequence length of the final embedding</span>
         final_embedding = final_embedding.masked_scatter(image_mask_expanded, scaled_image_features)
+        
         <span class="cm"># Zero out padding tokens</span>
         final_embedding = torch.where(pad_mask_expanded, torch.zeros_like(final_embedding), final_embedding)
 
