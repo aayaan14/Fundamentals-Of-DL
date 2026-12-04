@@ -2365,13 +2365,6 @@ hidden_states = hidden_states * normalizer</pre>
                             expressed as a config field. And <code>rope_theta=10000.0</code> is the base of the
                             rotary frequencies.
                         </p>
-                        <p>Note also that <code>head_dim=256</code> is given <em>explicitly</em> rather than
-                            derived as <code>hidden_size // num_attention_heads</code>. For Gemma-2B that
-                            division would give \(2048/8 = 256\), so it agrees here — but Gemma decouples them
-                            on purpose, so that head count and head width can be tuned independently. Which is
-                            why <code>q_proj</code> outputs <code>num_heads * head_dim</code> rather than
-                            <code>hidden_size</code>: in general those are not the same number.
-                        </p>
                     </div>
                 </div>
 
@@ -2468,9 +2461,6 @@ hidden_states = hidden_states * normalizer</pre>
 
                             <p>The absolute positions \(m\) and \(n\) have <strong>cancelled</strong>. The score
                                 depends only on \(n - m\), the distance between the tokens.</p>
-                            <p>That is a remarkable property to get for free. We injected absolute position, and
-                                the geometry of rotation converted it into relative position inside the dot
-                                product — with no learned relative-position table and no extra parameters.</p>
                         </div>
 
                         <div class="step">
@@ -2547,24 +2537,31 @@ hidden_states = hidden_states * normalizer</pre>
 
     @torch.no_grad()
     <span class="kw">def</span> <span class="fn">forward</span>(self, x, position_ids, seq_len=<span class="kw">None</span>):
+
         <span class="cm"># x: [bs, num_attention_heads, seq_len, head_size]</span>
         self.inv_freq.to(x.device)
+
         <span class="cm"># Copy the inv_freq tensor for batch in the sequence</span>
         <span class="cm"># inv_freq_expanded: [Batch_Size, Head_Dim // 2, 1]</span>
         inv_freq_expanded = self.inv_freq[<span class="kw">None</span>, :, <span class="kw">None</span>].float().expand(position_ids.shape[<span class="num">0</span>], -<span class="num">1</span>, <span class="num">1</span>)
+
         <span class="cm"># position_ids_expanded: [Batch_Size, 1, Seq_Len]</span>
         position_ids_expanded = position_ids[:, <span class="kw">None</span>, :].float()
         device_type = x.device.type
         device_type = device_type <span class="kw">if</span> isinstance(device_type, <span class="tp">str</span>) <span class="kw">and</span> device_type != <span class="st">"mps"</span> <span class="kw">else</span> <span class="st">"cpu"</span>
+        
         <span class="kw">with</span> torch.autocast(device_type=device_type, enabled=<span class="kw">False</span>):
             <span class="cm"># Multiply each theta by the position (which is the argument of the sin and cos functions)</span>
             <span class="cm"># freqs: [Batch_Size, Head_Dim // 2, 1] @ [Batch_Size, 1, Seq_Len] --&gt; [Batch_Size, Seq_Len, Head_Dim // 2]</span>
             freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(<span class="num">1</span>, <span class="num">2</span>)
+            
             <span class="cm"># emb: [Batch_Size, Seq_Len, Head_Dim]</span>
             emb = torch.cat((freqs, freqs), dim=-<span class="num">1</span>)
+            
             <span class="cm"># cos, sin: [Batch_Size, Seq_Len, Head_Dim]</span>
             cos = emb.cos()
             sin = emb.sin()
+        
         <span class="kw">return</span> cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)</code></pre>
                             <p>The <code>inv_freq</code> line is \(\theta_i\) straight from the formula:</p>
                             <pre
@@ -2621,13 +2618,7 @@ hidden_states = hidden_states * normalizer</pre>
                                 \((x_0, x_1), (x_2, x_3), \dots\). The code pairs the <em>halves</em>:
                                 \((x_0, x_{128}), (x_1, x_{129}), \dots\) — it splits the vector down the middle
                                 and concatenates <code>(-second_half, first_half)</code>.</p>
-                            <p>Those are different functions of the same input. They are also <em>equivalent as
-                                    models</em>, because the difference is a fixed permutation of the head
-                                dimension, and the layer that produced \(Q\) and \(K\) is a learned linear map
-                                that can absorb any fixed permutation of its output. The halves version is two
-                                slices and one <code>cat</code> instead of an interleave, so it is what every
-                                implementation uses — but the weights are only interchangeable with another
-                                implementation that made the same choice.</p>
+                            
                         </div>
 
                         <div class="tip">
