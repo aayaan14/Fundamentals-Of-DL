@@ -2153,9 +2153,6 @@ hidden_states = hidden_states * normalizer</pre>
                                 scaled up — remove it and the text tokens arrive \(45\times\) too quiet.
                                 The projector, by contrast, was trained to emit vectors already at residual-stream
                                 scale, so it must <em>not</em> be scaled.</p>
-                            <p>Since <code>GemmaModel</code> applies one blanket multiply to the merged
-                                sequence, the merge pre-divides the image half to cancel it exactly. It reads
-                                like a bug and it is a careful piece of bookkeeping.</p>
                         </div>
 
                         <div class="step">
@@ -2191,7 +2188,7 @@ hidden_states = hidden_states * normalizer</pre>
                             <strong>Prefill: <code>(B, Q_Len, Q_Len)</code> of zeros</strong>
                             <p>At prefill the sequence is \(256\) image tokens plus the prompt — which is
                                 <em>entirely prefix</em>. And the prefix is supposed to be bidirectional. A
-                                zero mask is not a shortcut here; it is the correct prefix-LM mask for a
+                                zero mask is the correct prefix-LM mask for a
                                 sequence that contains no suffix.
                             </p>
                         </div>
@@ -2230,9 +2227,7 @@ hidden_states = hidden_states * normalizer</pre>
                                 <code>cumsum(-1)[:, -1]</code>.
                             </p>
                             <p>This matters more than it looks, because RoPE — next section but one — takes
-                                <code>position_ids</code> as its input. Feed a decode step the position
-                                \(0\) instead of \(312\) and the model will rotate the new query as though it
-                                were the first token in the sequence.
+                                <code>position_ids</code> as its input.
                             </p>
                         </div>
                     </div>
@@ -2251,17 +2246,18 @@ hidden_states = hidden_states * normalizer</pre>
         <span class="cm"># Make sure the input is right-padded</span>
         <span class="kw">assert</span> torch.all(attention_mask == <span class="num">1</span>), <span class="st">"The input cannot be padded"</span>
 
-        <span class="cm"># 1. Extra the input embeddings</span>
+        <span class="cm"># 1. Extract the input embeddings</span>
         <span class="cm"># shape: (Batch_Size, Seq_Len, Hidden_Size)</span>
         inputs_embeds = self.language_model.get_input_embeddings()(input_ids)
 
         <span class="cm"># 2. Merge text and images</span>
         <span class="cm"># [Batch_Size, Channels, Height, Width] -&gt; [Batch_Size, Num_Patches, Embed_Dim]</span>
         selected_image_feature = self.vision_tower(pixel_values.to(inputs_embeds.dtype))
+        
         <span class="cm"># [Batch_Size, Num_Patches, Embed_Dim] -&gt; [Batch_Size, Num_Patches, Hidden_Size]</span>
         image_features = self.multi_modal_projector(selected_image_feature)
 
-        <span class="cm"># Merge the embeddings of the text tokens and the image tokens</span>
+        <span class="cm"># 3. Merge the embeddings of the text tokens and the image tokens</span>
         inputs_embeds, attention_mask, position_ids = self._merge_input_ids_with_image_features(image_features, inputs_embeds, input_ids, attention_mask, kv_cache)
 
         outputs = self.language_model(
@@ -2272,8 +2268,6 @@ hidden_states = hidden_states * normalizer</pre>
         )
 
         <span class="kw">return</span> outputs</code></pre>
-                        <p>Read it as: embed the text, encode the image, project, merge, run the decoder.
-                            Every one of those steps is something we have now built or are about to.</p>
                     </div>
                 </div>
 
