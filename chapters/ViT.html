@@ -2618,7 +2618,7 @@ hidden_states = hidden_states * normalizer</pre>
                                 \((x_0, x_1), (x_2, x_3), \dots\). The code pairs the <em>halves</em>:
                                 \((x_0, x_{128}), (x_1, x_{129}), \dots\) — it splits the vector down the middle
                                 and concatenates <code>(-second_half, first_half)</code>.</p>
-                            
+
                         </div>
 
                         <div class="tip">
@@ -2803,22 +2803,30 @@ hidden_states = hidden_states * normalizer</pre>
         kv_cache: <span class="tp">Optional</span>[KVCache] = <span class="kw">None</span>,
         **kwargs,
     ) -&gt; <span class="tp">Tuple</span>[torch.Tensor, <span class="tp">Optional</span>[torch.Tensor], <span class="tp">Optional</span>[<span class="tp">Tuple</span>[torch.Tensor]]]:
+        
         bsz, q_len, _ = hidden_states.size() <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
+        
         <span class="cm"># [Batch_Size, Seq_Len, Num_Heads_Q * Head_Dim]</span>
         query_states = self.q_proj(hidden_states)
+        
         <span class="cm"># [Batch_Size, Seq_Len, Num_Heads_KV * Head_Dim]</span>
         key_states = self.k_proj(hidden_states)
+        
         <span class="cm"># [Batch_Size, Seq_Len, Num_Heads_KV * Head_Dim]</span>
         value_states = self.v_proj(hidden_states)
+        
         <span class="cm"># [Batch_Size, Num_Heads_Q, Seq_Len, Head_Dim]</span>
         query_states = query_states.view(bsz, q_len, self.num_heads, self.head_dim).transpose(<span class="num">1</span>, <span class="num">2</span>)
+        
         <span class="cm"># [Batch_Size, Num_Heads_KV, Seq_Len, Head_Dim]</span>
         key_states = key_states.view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(<span class="num">1</span>, <span class="num">2</span>)
+        
         <span class="cm"># [Batch_Size, Num_Heads_KV, Seq_Len, Head_Dim]</span>
         value_states = value_states.view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(<span class="num">1</span>, <span class="num">2</span>)
 
         <span class="cm"># [Batch_Size, Seq_Len, Head_Dim], [Batch_Size, Seq_Len, Head_Dim]</span>
         cos, sin = self.rotary_emb(value_states, position_ids, seq_len=<span class="kw">None</span>)
+        
         <span class="cm"># [Batch_Size, Num_Heads_Q, Seq_Len, Head_Dim], [Batch_Size, Num_Heads_KV, Seq_Len, Head_Dim]</span>
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
@@ -2826,8 +2834,9 @@ hidden_states = hidden_states * normalizer</pre>
             key_states, value_states = kv_cache.update(key_states, value_states, self.layer_idx)
 
         <span class="cm"># Repeat the key and values to match the number of heads of the query</span>
-        key_states = repeat_kv(key_states, self.num_key_value_groups)
+        key_states   = repeat_kv(key_states, self.num_key_value_groups)
         value_states = repeat_kv(value_states, self.num_key_value_groups)
+        
         <span class="cm"># Perform the calculation as usual, Q * K^T / sqrt(head_dim). Shape: [Batch_Size, Num_Heads_Q, Seq_Len_Q, Seq_Len_KV]</span>
         attn_weights = torch.matmul(query_states, key_states.transpose(<span class="num">2</span>, <span class="num">3</span>)) / math.sqrt(self.head_dim)
 
@@ -2837,20 +2846,19 @@ hidden_states = hidden_states * normalizer</pre>
         <span class="cm"># Apply the softmax</span>
         <span class="cm"># [Batch_Size, Num_Heads_Q, Seq_Len_Q, Seq_Len_KV]</span>
         attn_weights = nn.functional.softmax(attn_weights, dim=-<span class="num">1</span>, dtype=torch.float32).to(query_states.dtype)
+        
         <span class="cm"># Apply the dropout</span>
         attn_weights = nn.functional.dropout(attn_weights, p=self.attention_dropout, training=self.training)
+        
         <span class="cm"># Multiply by the values. [Batch_Size, Num_Heads_Q, Seq_Len_Q, Seq_Len_KV] x [Batch_Size, Num_Heads_KV, Seq_Len_KV, Head_Dim] -&gt; [Batch_Size, Num_Heads_Q, Seq_Len_Q, Head_Dim]</span>
         attn_output = torch.matmul(attn_weights, value_states)
 
-        <span class="kw">if</span> attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):
-            <span class="kw">raise</span> ValueError(
-                <span class="st">f"`attn_output` should be of size {(bsz, self.num_heads, q_len, self.head_dim)}, but is"</span>
-                <span class="st">f" {attn_output.size()}"</span>
-            )
         <span class="cm"># Make sure the sequence length is the second dimension. # [Batch_Size, Num_Heads_Q, Seq_Len_Q, Head_Dim] -&gt; [Batch_Size, Seq_Len_Q, Num_Heads_Q, Head_Dim]</span>
         attn_output = attn_output.transpose(<span class="num">1</span>, <span class="num">2</span>).contiguous()
+        
         <span class="cm"># Concatenate all the heads together. [Batch_Size, Seq_Len_Q, Num_Heads_Q, Head_Dim] -&gt; [Batch_Size, Seq_Len_Q, Num_Heads_Q * Head_Dim]</span>
         attn_output = attn_output.view(bsz, q_len, -<span class="num">1</span>)
+        
         <span class="cm"># Multiply by W_o. [Batch_Size, Seq_Len_Q, Hidden_Size]</span>
         attn_output = self.o_proj(attn_output)
 
@@ -3065,13 +3073,22 @@ attention_mask = torch.cat(
         self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=<span class="kw">False</span>)
 
     <span class="kw">def</span> <span class="fn">forward</span>(self, x):
-        <span class="cm"># Equivalent to:</span>
-        <span class="cm"># y = self.gate_proj(x) # [Batch_Size, Seq_Len, Hidden_Size] -&gt; [Batch_Size, Seq_Len, Intermediate_Size]</span>
-        <span class="cm"># y = torch.gelu(y, approximate="tanh") # [Batch_Size, Seq_Len, Intermediate_Size]</span>
-        <span class="cm"># j = self.up_proj(x) # [Batch_Size, Seq_Len, Hidden_Size] -&gt; [Batch_Size, Seq_Len, Intermediate_Size]</span>
-        <span class="cm"># z = y * j # [Batch_Size, Seq_Len, Intermediate_Size]</span>
-        <span class="cm"># z = self.down_proj(z) # [Batch_Size, Seq_Len, Intermediate_Size] -&gt; [Batch_Size, Seq_Len, Hidden_Size]</span>
-        <span class="kw">return</span> self.down_proj(nn.functional.gelu(self.gate_proj(x), approximate=<span class="st">"tanh"</span>) * self.up_proj(x))</code></pre>
+        <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size] -&gt; [Batch_Size, Seq_Len, Intermediate_Size]</span>
+        y = self.gate_proj(x) 
+        
+        <span class="cm"># [Batch_Size, Seq_Len, Intermediate_Size]</span>
+        y = torch.gelu(y, approximate="tanh")
+        
+        <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size] -&gt; [Batch_Size, Seq_Len, Intermediate_Size]</span>
+        j = self.up_proj(x)
+
+        <span class="cm"># [Batch_Size, Seq_Len, Intermediate_Size]</span>
+        z = y * j 
+
+        <span class="cm"># [Batch_Size, Seq_Len, Intermediate_Size] -&gt; [Batch_Size, Seq_Len, Hidden_Size]</span>
+        z = self.down_proj(z)
+
+        <span class="kw">return</span> z</code></pre>
 
                         \[
                         \text{MLP}(\mathbf{x}) = W_{\text{down}}
@@ -3086,10 +3103,7 @@ attention_mask = torch.cat(
                         <p>The intuition is multiplicative gating. \(W_{\text{up}}\mathbf{x}\) is the
                             <em>content</em>; \(\text{GELU}(W_{\text{gate}}\mathbf{x})\) is a learned,
                             input-dependent <em>gate</em> over that content, deciding per-channel how much of it
-                            survives. ReLU can only switch a channel off when its own value is negative; a gate
-                            can suppress a channel based on an entirely different projection of the input. That
-                            is strictly more expressive, and empirically GLU variants beat plain ReLU/GELU MLPs
-                            at matched parameter count.
+                            survives.
                         </p>
 
                         <p>Three matrices of course cost more than two, which is why the inner dimension is
@@ -3116,8 +3130,10 @@ attention_mask = torch.cat(
         attention_mask: <span class="tp">Optional</span>[torch.Tensor] = <span class="kw">None</span>,
         position_ids: <span class="tp">Optional</span>[torch.LongTensor] = <span class="kw">None</span>,
         kv_cache: <span class="tp">Optional</span>[KVCache] = <span class="kw">None</span>,
-    ) -&gt; <span class="tp">Tuple</span>[torch.FloatTensor, <span class="tp">Optional</span>[<span class="tp">Tuple</span>[torch.FloatTensor, torch.FloatTensor]]]:
+    ):
+        
         residual = hidden_states
+        
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         hidden_states = self.input_layernorm(hidden_states)
 
@@ -3128,23 +3144,24 @@ attention_mask = torch.cat(
             position_ids=position_ids,
             kv_cache=kv_cache,
         )
+
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         hidden_states = residual + hidden_states
 
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         residual = hidden_states
+
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         hidden_states = self.post_attention_layernorm(hidden_states)
+
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         hidden_states = self.mlp(hidden_states)
+        
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         hidden_states = residual + hidden_states
 
         <span class="kw">return</span> hidden_states</code></pre>
 
-                        <p>Same three-step rhythm, twice: save the residual, normalise and apply the sublayer,
-                            add the raw residual back. No cross-attention block, because there is nothing to
-                            cross-attend to — the image is already in the sequence.</p>
                     </div>
 
                     <div class="context">
@@ -3156,8 +3173,10 @@ attention_mask = torch.cat(
         inputs_embeds: <span class="tp">Optional</span>[torch.FloatTensor] = <span class="kw">None</span>,
         kv_cache: <span class="tp">Optional</span>[KVCache] = <span class="kw">None</span>,
     ) -&gt; torch.FloatTensor:
+
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         hidden_states = inputs_embeds
+
         <span class="cm"># [Batch_Size, Seq_Len, Hidden_Size]</span>
         normalizer = torch.tensor(self.config.hidden_size**<span class="num">0.5</span>, dtype=hidden_states.dtype)
         hidden_states = hidden_states * normalizer
@@ -3326,25 +3345,6 @@ model.tie_weights()                            <span class="cm"># ... because it
                                 \(257{,}152\) values, and we want that reduction in fp32.</p>
                         </div>
 
-                        <div class="step">
-                            <strong>Why <code>strict=False</code> is correct here</strong>
-                            <p>In <code>utils.py</code> the weights are loaded with</p>
-                            <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;">model.load_state_dict(tensors, strict=False)
-model.tie_weights()</pre>
-                            <p><code>strict=False</code> normally deserves suspicion — it is how you end up
-                                silently running a half-initialised model. Here it is load-bearing: the
-                                checkpoint contains no <code>lm_head.weight</code>, because in the original
-                                model it was never a separate tensor. So the key is legitimately missing, and
-                                <code>tie_weights()</code> supplies it immediately afterwards.
-                            </p>
-                            <p>The ordering matters. Tie first and the subsequent
-                                <code>load_state_dict</code> would overwrite
-                                <code>embed_tokens.weight</code> with a fresh tensor, silently breaking the
-                                aliasing and leaving <code>lm_head</code> pointing at the old, now-unused
-                                storage.
-                            </p>
-                        </div>
-
                         <div class="tip">
                             <strong>💡 Key Insight:</strong> Weight tying removes \(527\) million parameters and
                             usually <em>improves</em> perplexity. It is one of the rare changes that is cheaper
@@ -3361,7 +3361,7 @@ model.tie_weights()</pre>
                     <h3>Top-p (Nucleus) Sampling</h3>
 
                     <div class="context">
-                        <p>The decoder hands us \(257{,}152\) logits. We need one token. In the Transformer
+                        <p>The decoder hands us \(257{,}152\) logits (Vocab size). We need one token. In the Transformer
                             chapter we surveyed the options; here we'll implement the one PaliGemma actually
                             uses, because its three lines of index arithmetic are easy to get subtly wrong.</p>
 
@@ -3454,21 +3454,29 @@ model.tie_weights()</pre>
                         <div class="step">
                             <strong>The implementation</strong>
                             <pre><code><span class="kw">def</span> <span class="fn">_sample_top_p</span>(probs: torch.Tensor, p: <span class="tp">float</span>):
+    
     <span class="cm"># (B, vocab_size)</span>
     probs_sort, probs_idx = torch.sort(probs, dim=-<span class="num">1</span>, descending=<span class="kw">True</span>)
+    
     <span class="cm"># (B, vocab_size)</span>
     probs_sum = torch.cumsum(probs_sort, dim=-<span class="num">1</span>)
+    
     <span class="cm"># (B, vocab_size)</span>
     <span class="cm"># (Substracting "probs_sort" shifts the cumulative sum by 1 position to the right before masking)</span>
     mask = probs_sum - probs_sort &gt; p
+    
     <span class="cm"># Zero out all the probabilities of tokens that are not selected by the Top P</span>
     probs_sort[mask] = <span class="num">0.0</span>
+    
     <span class="cm"># Redistribute the probabilities so that they sum up to 1.</span>
     probs_sort.div_(probs_sort.sum(dim=-<span class="num">1</span>, keepdim=<span class="kw">True</span>))
+    
     <span class="cm"># Sample a token (its index) from the top p distribution</span>
     next_token = torch.multinomial(probs_sort, num_samples=<span class="num">1</span>)
+    
     <span class="cm"># Get the token position in the vocabulary corresponding to the sampled index</span>
     next_token = torch.gather(probs_idx, -<span class="num">1</span>, next_token)
+    
     <span class="kw">return</span> next_token</code></pre>
                             <p>Five steps, and two of them contain the whole trick.</p>
 
@@ -3709,203 +3717,49 @@ attention_mask = torch.cat([attention_mask, torch.ones((1, 1), ...)], dim=-1)</p
                             </button>
                         </div>
                     </div>
-
-                    <div class="problem-statement">
-                        <h4>Loading the weights</h4>
-                        <p>One file we have not looked at. <code>utils.py</code> assembles the model from a
-                            Hugging Face checkpoint directory:</p>
-                        <pre><code><span class="kw">def</span> <span class="fn">load_hf_model</span>(model_path: <span class="tp">str</span>, device: <span class="tp">str</span>) -&gt; <span class="tp">Tuple</span>[PaliGemmaForConditionalGeneration, AutoTokenizer]:
-    <span class="cm"># Load the tokenizer</span>
-    tokenizer = AutoTokenizer.from_pretrained(model_path, padding_side=<span class="st">"right"</span>)
-    <span class="kw">assert</span> tokenizer.padding_side == <span class="st">"right"</span>
-
-    <span class="cm"># Find all the *.safetensors files</span>
-    safetensors_files = glob.glob(os.path.join(model_path, <span class="st">"*.safetensors"</span>))
-
-    <span class="cm"># ... and load them one by one in the tensors dictionary</span>
-    tensors = {}
-    <span class="kw">for</span> safetensors_file <span class="kw">in</span> safetensors_files:
-        <span class="kw">with</span> safe_open(safetensors_file, framework=<span class="st">"pt"</span>, device=<span class="st">"cpu"</span>) <span class="kw">as</span> f:
-            <span class="kw">for</span> key <span class="kw">in</span> f.keys():
-                tensors[key] = f.get_tensor(key)
-
-    <span class="cm"># Load the model's config</span>
-    <span class="kw">with</span> open(os.path.join(model_path, <span class="st">"config.json"</span>), <span class="st">"r"</span>) <span class="kw">as</span> f:
-        model_config_file = json.load(f)
-        config = PaliGemmaConfig(**model_config_file)
-
-    <span class="cm"># Create the model using the configuration</span>
-    model = PaliGemmaForConditionalGeneration(config).to(device)
-
-    <span class="cm"># Load the state dict of the model</span>
-    model.load_state_dict(tensors, strict=<span class="kw">False</span>)
-
-    <span class="cm"># Tie weights</span>
-    model.tie_weights()
-
-    <span class="kw">return</span> (model, tokenizer)</code></pre>
-                        <p>Three details earn their place:</p>
-                        <ul>
-                            <li><code>safetensors</code> rather than <code>torch.load</code>. The latter
-                                unpickles, which means loading a checkpoint can execute arbitrary code.
-                                <code>safetensors</code> is a plain data format, and it memory-maps, so loading
-                                is both safer and faster.
-                            </li>
-                            <li><code>padding_side="right"</code>, asserted immediately. Our attention mask
-                                assumes no left padding; the assertion turns a silent correctness bug into a
-                                loud startup failure.</li>
-                            <li><code>strict=False</code> followed by <code>tie_weights()</code> — the
-                                weight-tying dance from two sections ago, in the only order that works.</li>
-                        </ul>
-                    </div>
-
-                    <div class="solution">
-                        <h4>Running it</h4>
-                        <p>Download the weights with
-                            <code>huggingface-cli download google/paligemma-3b-pt-224</code>, point the script
-                            at them, and:
-                        </p>
-                        <pre><code>MODEL_PATH="$HOME/projects/paligemma-weights/paligemma-3b-pt-224"
-PROMPT="this building is "
-IMAGE_FILE_PATH="test_images/pic1.jpeg"
-
-python inference.py \
-    --model_path "$MODEL_PATH" \
-    --prompt "$PROMPT" \
-    --image_file_path "$IMAGE_FILE_PATH" \
-    --max_tokens_to_generate 100 \
-    --temperature 0.8 \
-    --top_p 0.9 \
-    --do_sample False \
-    --only_cpu False</code></pre>
-
-                        <p>With our photograph and the prompt <code>"this building is "</code>:</p>
-                        <pre style="background: #f4f4f4; padding: 10px; border-radius: 3px;">Device in use:  cuda
-Loading model
-Running inference
-this building is the Space Needle in Seattle</pre>
-
-                        <p>Every tensor in that sentence passed through code we wrote: a strided convolution
-                            that turned pixels into tokens, \(27\) pre-norm encoder layers trained by a sigmoid
-                            loss over image-caption pairs, one linear projection, a scatter into \(256\)
-                            reserved slots, \(18\) decoder layers with rotary positions and a single shared
-                            key-value head, a tied output head, and an argmax.</p>
-                    </div>
                 </div>
 
-                <!-- 21. Summary -->
-                <div class="problem" id="summary">
-                    <h3>Looking Back</h3>
-
-                    <div class="context">
-                        <p>A few threads from this chapter are worth pulling out, because they recur well beyond
-                            PaliGemma.</p>
-                    </div>
-
-                    <div class="solution">
-                        <div class="step">
-                            <strong>1. The architecture was never the hard part</strong>
-                            <p>PaliGemma connects a vision encoder to a language model with
-                                <code>nn.Linear(1152, 2048)</code>. What makes it work is not the connector but
-                                everything that was decided before it: that the encoder was trained
-                                contrastively on captions, so its output space is language-shaped; and that the
-                                pre-training mixture expressed detection and segmentation as text, so no task
-                                needs its own head.
-                            </p>
-                        </div>
-
-                        <div class="step">
-                            <strong>2. Modern components are mostly older components with something removed</strong>
-                            <p>Every upgrade in the Gemma decoder is a deletion:</p>
-                            <ul>
-                                <li><strong>RMSNorm</strong> is LayerNorm without the mean and the shift.</li>
-                                <li><strong>MQA</strong> is MHA without \(7\) of the \(8\) K/V heads.</li>
-                                <li><strong>Weight tying</strong> is two matrices without one of them.</li>
-                                <li><strong>SigLIP</strong> is CLIP without the global normaliser.</li>
-                                <li><strong>No cross-attention</strong> is the encoder-decoder Transformer
-                                    without its bridge.</li>
-                            </ul>
-                            <p>In each case someone asked what a component was actually buying, found the answer
-                                was "nothing load-bearing", and took it out. That is a more reliable source of
-                                progress than adding things.</p>
-                        </div>
-
-                        <div class="step">
-                            <strong>3. Inference has different bottlenecks from training</strong>
-                            <p>Half of this chapter's engineering only makes sense once you notice that decoding
-                                one token at a time is <em>memory-bandwidth bound</em>, not compute bound. The
-                                KV cache, multi-query attention, RoPE-before-caching, prefill versus decode —
-                                these are all answers to a problem that does not exist during training.</p>
-                        </div>
-
-                        <div class="step">
-                            <strong>4. The details that bite are the boring ones</strong>
-                            <p>Looking back at the places this implementation could silently produce
-                                almost-right output: the resample filter, \(\mu = \sigma = 0.5\) instead of the
-                                ImageNet statistics, the trailing <code>\n</code>, the \(\sqrt{d}\) asymmetry
-                                between the image and text paths, <code>dim=-2</code> in the cache
-                                concatenation, RoPE before the cache update, the final
-                                <code>gather</code> in top-p, and <code>tie_weights()</code> after
-                                <code>load_state_dict</code> rather than before.
-                            </p>
-                            <p>Not one of them is conceptually interesting. Every one of them will cost you an
-                                afternoon.</p>
-                        </div>
-
-                        <div class="tip">
-                            <strong>💡 The through-line:</strong> "An image is worth 16x16 words" was not a
-                            claim about Transformers being good at vision. It was a claim that the distinction
-                            between modalities lives in the first layer and nowhere else. Once pixels are
-                            tokens, there is only one architecture — and PaliGemma is what you get when you take
-                            that completely seriously.
-                        </div>
-
-                        <div class="note">
-                            <strong>🎉 Congratulations!</strong>
-                            <p>We've built a complete vision-language model from scratch — the vision encoder,
-                                the fusion, the decoder and the sampling loop.</p>
-                            <p>The full implementation is below. Clone it, break it, and watch what happens.</p>
-                        </div>
-
-                        <div>
-                            <h3 style="margin-top:0;">PaliGemma from Scratch</h3>
-                            <p>
-                                The complete implementation, including the pipeline diagram used above.<br>
-                                <a href="https://github.com/aayaan14/pytorch-paligemma" target="_blank"
-                                    style="font-weight:bold; color:#0066cc; text-decoration:none;">
-                                    pytorch-paligemma on GitHub
-                                </a>
-                            </p>
-                            <p style="color:#7f8c8d; font-size:0.95em;">
-                                <code>modeling_siglip.py</code> &middot; <code>modeling_gemma.py</code> &middot;
-                                <code>processing_paligemma.py</code> &middot; <code>inference.py</code> &middot;
-                                <code>utils.py</code>
-                            </p>
-                        </div>
-                    </div>
+                <div class="note">
+                    <strong>🎉 Congratulations!</strong>
+                    <p>We've built a complete vision-language model from scratch — the vision encoder,
+                        the fusion, the decoder and the sampling loop.</p>
+                    <p>The full implementation is below :)</p>
                 </div>
 
+                <div>
+                    <h3 style="margin-top:0;">PaliGemma from Scratch</h3>
+                    <p>
+                        The complete implementation, including the pipeline diagram used above.<br>
+                        <a href="https://github.com/aayaan14/PaliGemma" target="_blank"
+                            style="font-weight:bold; color:#0066cc; text-decoration:none;">
+                            Paligemma on GitHub
+                        </a>
+                    </p>
+                </div>
+            </div>
+    </div>
 
-                <footer>
-                    <p>Written with mathematical rigor and visual intuition in mind.</p>
-                    <p><a href="../index.html">Back to Home</a></p>
-                    <p><a href="../index.html">Home</a> | <a href="fine-tuning.html">Next Chapter →</a></p>
-                </footer>
 
-                <script>
-                    // Render all LaTeX equations
-                    document.addEventListener("DOMContentLoaded", function () {
-                        renderMathInElement(document.body, {
-                            delimiters: [
-                                { left: "$", right: "$", display: true },
-                                { left: "\\[", right: "\\]", display: true },
-                                { left: "$", right: "$", display: false },
-                                { left: "\\(", right: "\\)", display: false }
-                            ],
-                            throwOnError: false
-                        });
-                    });
-                </script>
+    <footer>
+        <p>Written with mathematical rigor and visual intuition in mind.</p>
+        <p><a href="../index.html">Back to Home</a></p>
+        <p><a href="../index.html">Home</a> | <a href="fine-tuning.html">Next Chapter →</a></p>
+    </footer>
+
+    <script>
+        // Render all LaTeX equations
+        document.addEventListener("DOMContentLoaded", function () {
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: "$", right: "$", display: true },
+                    { left: "\\[", right: "\\]", display: true },
+                    { left: "$", right: "$", display: false },
+                    { left: "\\(", right: "\\)", display: false }
+                ],
+                throwOnError: false
+            });
+        });
+    </script>
 </body>
 
 </html>
